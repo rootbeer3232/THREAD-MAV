@@ -1,403 +1,190 @@
 import { describe, expect, it } from 'vitest';
-import { solveContour } from '../src/core/contour/engine';
-import { CONTOUR_SCHEMA, type ContourProfile, type ContourSegment, type ContourPoint } from '../src/core/contour/types';
+import { type StepProfile, type XZ, gcodeText, solveStep } from '../src/core/contour/step';
 
-const P = (x: number | null, z: number | null, radius?: number | null): ContourPoint => ({ x, z, ...(radius !== undefined ? { radius } : {}) });
-const S = (kind: ContourSegment['kind'], value: number | null = null): ContourSegment => ({ kind, value });
-const prof = (points: ContourPoint[], segments: ContourSegment[]): ContourProfile => ({ schema: CONTOUR_SCHEMA, side: 'od', points, segments });
+const I = 25.4;
+const OD: StepProfile = { side: 'od', d1: 1 * I, length: 1 * I, d2: 2 * I, end2: null, front: { kind: 'square' }, step: { kind: 'square' }, startRadius: null, endRadius: null };
+const ID: StepProfile = { ...OD, side: 'id', d1: 2 * I, d2: 1 * I };
+const ok = (p: StepProfile) => {
+  const r = solveStep(p);
+  if (r.status !== 'green') throw new Error(r.messages.map((m) => m.text).join(' '));
+  return r;
+};
+const at = (p: XZ, x: number, z: number) => {
+  expect(p.x / I).toBeCloseTo(x, 6);
+  expect(p.z / I).toBeCloseTo(z, 6);
+};
+const feature = <K extends string>(p: StepProfile, kind: K) => ok(p).features.find((f) => f.kind === kind) as Extract<ReturnType<typeof ok>['features'][number], { kind: K }>;
 
-describe('contour — straight segments', () => {
-  it('straight with a length: diameter carries over, Z steps toward the chuck', () => {
-    const r = solveContour(prof([P(50.8, 0), P(null, null)], [S('straight', 38.1)]));
-    expect(r.status).toBe('green');
-    expect(r.points[1]).toMatchObject({ x: 50.8, z: -38.1, xSource: 'solved', zSource: 'solved' });
-  });
-  it('zero is a real known value (Z0 at P0), unknown is null', () => {
-    const r = solveContour(prof([P(50.8, 0), P(null, -10)], [S('straight')]));
-    expect(r.status).toBe('green');
-    expect(r.segments[0]).toMatchObject({ value: 10, source: 'solved' });
-  });
-  it('baseline Z values give the length', () => {
-    const r = solveContour(prof([P(25.4, 0), P(null, -25.4)], [S('straight')]));
-    expect(r.segments[0]!.value).toBeCloseTo(25.4, 12);
-  });
-  it('solves backward from a known far end', () => {
-    const r = solveContour(prof([P(null, null), P(25.4, -50.8)], [S('straight', 25.4)]));
-    expect(r.points[0]).toMatchObject({ x: 25.4, z: -25.4 });
-  });
-});
-
-describe('contour — shoulders', () => {
-  it('shoulder with a diameter change; Z carries over', () => {
-    const r = solveContour(prof([P(50.8, -10), P(null, null)], [S('shoulder', -12.7)]));
-    expect(r.points[1]!.x).toBeCloseTo(38.1, 9);
-    expect(r.points[1]!.z).toBe(-10);
-  });
-  it('diameter change solved from two diameters (signed)', () => {
-    const up = solveContour(prof([P(20, -5), P(30, null)], [S('shoulder')]));
-    expect(up.segments[0]!.value).toBeCloseTo(10, 12);
-    const down = solveContour(prof([P(30, -5), P(20, null)], [S('shoulder')]));
-    expect(down.segments[0]!.value).toBeCloseTo(-10, 12);
-  });
-  it('stepped shaft from baseline dims (all from P0)', () => {
-    const r = solveContour(
-      prof([P(50.8, 0), P(null, -25.4), P(38.1, null), P(null, -63.5)], [S('straight'), S('shoulder'), S('straight')]),
-    );
-    expect(r.status).toBe('green');
-    expect(r.points.map((p) => [p.x, p.z])).toEqual([[50.8, 0], [50.8, -25.4], [38.1, -25.4], [38.1, -63.5]]);
-    expect(r.segments.map((s) => s.source)).toEqual(['solved', 'solved', 'solved']);
-    expect(r.segments[1]!.value).toBeCloseTo(-12.7, 12);
-  });
-  it('ID side works the same (X still a diameter)', () => {
-    const r = solveContour({ ...prof([P(25.4, 0), P(null, -20)], [S('straight')]), side: 'id' });
-    expect(r.status).toBe('green');
-  });
-});
-
-describe('contour — status: amber / red', () => {
-  it('amber: not enough information, says what is missing', () => {
-    const r = solveContour(prof([P(50.8, 0), P(null, null)], [S('straight')]));
-    expect(r.status).toBe('amber');
-    expect(r.messages.some((m) => m.level === 'amber' && /P2/.test(m.text))).toBe(true);
-    expect(r.points[1]!.zSource).toBe('unknown');
-  });
-  it('amber when a diameter cannot be determined (shoulder with no change given)', () => {
-    expect(solveContour(prof([P(50.8, 0), P(null, null), P(null, null)], [S('straight', 5), S('shoulder')])).status).toBe('amber');
-    // …and a shoulder placed at a different Z than the straight ends is a genuine conflict
-    expect(solveContour(prof([P(50.8, 0), P(null, null), P(null, -10)], [S('straight', 5), S('shoulder')])).status).toBe('red');
-  });
-  it('red: a straight whose two ends have different diameters', () => {
-    expect(solveContour(prof([P(50.8, 0), P(50.0, -10)], [S('straight')])).status).toBe('red');
-  });
-  it('red: a given length that disagrees with the Z values', () => {
-    expect(solveContour(prof([P(50.8, 0), P(null, -10)], [S('straight', 12)])).status).toBe('red');
-  });
-  it('red: a shoulder at two different Z values', () => {
-    expect(solveContour(prof([P(50, -5), P(40, -6)], [S('shoulder')])).status).toBe('red');
-  });
-  it('red: negative diameter, solved or given', () => {
-    expect(solveContour(prof([P(10, -5), P(null, null)], [S('shoulder', -20)])).status).toBe('red');
-    expect(solveContour(prof([P(-1, 0), P(null, -5)], [S('straight')])).status).toBe('red');
-  });
-  it('red: straight running away from the chuck or with zero length', () => {
-    expect(solveContour(prof([P(20, -10), P(null, -5)], [S('straight')])).status).toBe('red');
-    expect(solveContour(prof([P(20, -10), P(null, -10)], [S('straight')])).status).toBe('red');
-    expect(solveContour(prof([P(20, -10), P(null, null)], [S('straight', 0)])).status).toBe('red');
-  });
-  it('red: shoulder with no diameter change', () => {
-    expect(solveContour(prof([P(20, -10), P(20, null)], [S('shoulder')])).status).toBe('red');
-  });
-  it('a conflict is reported once, not repeated every pass', () => {
-    const r = solveContour(prof([P(50, -5), P(40, -6)], [S('shoulder')]));
-    expect(r.messages.filter((m) => m.level === 'red').length).toBe(1);
-  });
-  it('red never reports solved coordinates as a result of a conflict', () => {
-    const r = solveContour(prof([P(50.8, 0), P(50.0, -10)], [S('straight')]));
-    expect(r.messages.some((m) => m.level === 'red')).toBe(true);
-  });
-  it('structural errors fail closed', () => {
-    expect(solveContour(prof([P(1, 0)], [])).status).toBe('red');
-    expect(solveContour(prof([P(1, 0), P(null, null)], [])).status).toBe('red');
-    expect(solveContour({ ...prof([P(1, 0), P(null, null)], [S('straight', 1)]), schema: 99 as 3 }).status).toBe('red');
-    expect(solveContour(prof([P(Number.NaN, 0), P(null, null)], [S('straight', 1)])).status).toBe('red');
-  });
-});
-
-describe('contour — units and precision', () => {
-  it('geometry is unit-independent: inch inputs converted exactly give the same physical answer', () => {
-    const inch = solveContour(prof([P(2 * 25.4, 0), P(null, null)], [S('straight', 1.5 * 25.4)]));
-    expect(inch.points[1]!.z).toBeCloseTo(-1.5 * 25.4, 12);
-    expect(inch.points[1]!.z! / 25.4).toBeCloseTo(-1.5, 12);
-  });
-  it('inch → mm → inch round trip is lossless', () => {
-    for (const v of [0.375, 1.2345, 0.0001, 12.00005]) expect((v * 25.4) / 25.4).toBeCloseTo(v, 14);
-  });
-  it('values within tolerance agree (no false conflict from float noise)', () => {
-    expect(solveContour(prof([P(0.1 + 0.2, 0), P(0.3, -5)], [S('straight')])).status).toBe('green');
-  });
-  it('never produces NaN or Infinity', () => {
-    const r = solveContour(prof([P(1e6, 0), P(null, -1e-3)], [S('straight')]));
-    for (const p of r.points) for (const v of [p.x, p.z]) expect(v === null || Number.isFinite(v)).toBe(true);
-  });
-  it('large but legitimate profile (20 steps) solves', () => {
-    const pts: ContourPoint[] = [P(50, 0)];
-    const segs: ContourSegment[] = [];
-    for (let i = 0; i < 20; i++) {
-      segs.push(S(i % 2 ? 'shoulder' : 'straight', i % 2 ? -1 : 10));
-      pts.push(P(null, null));
+/** Independent check: rebuild every arc's center from its two ends, R and G-code direction, then test tangency with its neighbours. */
+function checkSmooth(p: StepProfile, corners = 0) {
+  const { moves } = ok(p);
+  const pt = (m: XZ) => ({ z: m.z, r: m.x / 2 });
+  const dirs: { in: number[]; out: number[] }[] = [];
+  for (let i = 1; i < moves.length; i++) {
+    const a = pt(moves[i - 1]!);
+    const b = pt(moves[i]!);
+    const dz = b.z - a.z;
+    const dr = b.r - a.r;
+    const c = Math.hypot(dz, dr);
+    const m = moves[i]!;
+    if (m.code === 'G1') {
+      dirs.push({ in: [dz / c, dr / c], out: [dz / c, dr / c] });
+      continue;
     }
-    const r = solveContour(prof(pts, segs));
-    expect(r.status).toBe('green');
+    const cw = m.code === 'G2';
+    const h = Math.sqrt(Math.max(0, m.radius! ** 2 - (c / 2) ** 2));
+    // center lies to the right of travel for G2, left for G3 (sweep ≤ 180°)
+    const n = cw ? [dr / c, -dz / c] : [-dr / c, dz / c];
+    const o = { z: (a.z + b.z) / 2 + n[0]! * h, r: (a.r + b.r) / 2 + n[1]! * h };
+    const tan = (q: { z: number; r: number }) => {
+      const v = [(q.z - o.z) / m.radius!, (q.r - o.r) / m.radius!];
+      return cw ? [v[1]!, -v[0]!] : [-v[1]!, v[0]!];
+    };
+    dirs.push({ in: tan(a), out: tan(b) });
+  }
+  let sharp = 0;
+  for (let i = 1; i < dirs.length; i++) {
+    const [z1, r1] = dirs[i - 1]!.out as [number, number];
+    const [z2, r2] = dirs[i]!.in as [number, number];
+    if (Math.hypot(z1 - z2, r1 - r2) > 1e-6) sharp++;
+  }
+  expect(sharp).toBe(corners);
+}
+
+describe('contour — radius', () => {
+  it('shop case: OD front corner R.25 on Ø2 → X1.5 Z0 to X2 Z-.25, G3', () => {
+    const f = feature({ ...OD, d1: 2 * I, d2: 3 * I, front: { kind: 'radius', radius: 0.25 * I } }, 'radius');
+    at(f.start, 1.5, 0);
+    at(f.end, 2, -0.25);
+    expect(f.code).toBe('G3');
+  });
+  it('shop case: bore-bottom corner R.25, Ø1.0 at Z-1 → X1 Z-.75 to X.5 Z-1, G3', () => {
+    const f = feature({ ...ID, d1: 1 * I, d2: 0.25 * I, startRadius: 0.25 * I }, 'radius');
+    at(f.start, 1, -0.75);
+    at(f.end, 0.5, -1);
+    expect(f.code).toBe('G3');
+  });
+  it('OD step: G2 into the step, G3 onto the second diameter', () => {
+    const p = { ...OD, end2: 2 * I, startRadius: 0.125 * I, endRadius: 0.25 * I };
+    const [a, b] = ok(p).features as Extract<ReturnType<typeof ok>['features'][number], { kind: 'radius' }>[];
+    expect([a!.code, b!.code]).toEqual(['G2', 'G3']);
+    at(a!.start, 1, -0.875);
+    at(a!.end, 1.25, -1);
+    at(b!.start, 1.5, -1);
+    at(b!.end, 2, -1.25);
+    checkSmooth(p);
+  });
+  it('ID step mirrors it: G3 then G2; front corner is G2', () => {
+    const p: StepProfile = { ...ID, end2: 2 * I, front: { kind: 'radius', radius: 0.1 * I }, startRadius: 0.125 * I, endRadius: 0.25 * I };
+    expect(ok(p).moves.map((m) => m.code)).toEqual(['G1', 'G2', 'G1', 'G3', 'G1', 'G2', 'G1']);
+    checkSmooth(p);
+  });
+  it('red when a radius does not fit on the step, the bar, or the first diameter', () => {
+    expect(solveStep({ ...OD, startRadius: 0.51 * I }).status).toBe('red');
+    expect(solveStep({ ...OD, startRadius: 0.3 * I, endRadius: 0.3 * I }).status).toBe('red');
+    expect(solveStep({ ...OD, front: { kind: 'radius', radius: 0.6 * I } }).status).toBe('red');
+    expect(solveStep({ ...OD, length: 0.3 * I, front: { kind: 'radius', radius: 0.2 * I }, startRadius: 0.2 * I }).status).toBe('red');
   });
 });
 
-const T = (o: Partial<ContourSegment>): ContourSegment => ({ kind: 'taper', value: null, ...o });
-const deg = (r: number) => (r * 180) / Math.PI;
-
-describe('contour — tapers (Gate B2)', () => {
-  it('45° taper: length .25 grows the diameter by .50 (radius .25)', () => {
-    const r = solveContour(prof([P(25.4, 0), P(null, null)], [T({ length: 6.35, angle: 45, dir: 1 })]));
-    expect(r.status).toBe('green');
-    expect(r.points[1]!.x).toBeCloseTo(25.4 + 12.7, 9);
-    expect(r.points[1]!.z).toBeCloseTo(-6.35, 12);
+describe('contour — angle', () => {
+  const step = (end: number | null, angle: number | null, length: number | null = 1): StepProfile => ({ ...OD, length: length === null ? null : length * I, step: { kind: 'angle', end: end === null ? null : end * I, angle } });
+  it('angle solved from the two diameters and end points', () => {
+    const f = feature(step(1.5, null), 'angle');
+    expect(f.angle).toBeCloseTo(45, 9);
+    at(f.start, 1, -1);
+    at(f.end, 2, -1.5);
   });
-  it('direction shrink gives a smaller diameter', () => {
-    const r = solveContour(prof([P(50.8, 0), P(null, null)], [T({ length: 10, angle: 30, dir: -1 })]));
-    expect(r.points[1]!.x).toBeCloseTo(50.8 - 2 * 10 * Math.tan((30 * Math.PI) / 180), 9);
+  it('end point solved from the angle; start point solved from the angle', () => {
+    at(feature(step(null, 30), 'angle').end, 2, -(1 + 0.5 / Math.tan(Math.PI / 6)));
+    at(feature(step(2, 45, null), 'angle').start, 1, -1.5);
   });
-  it('angle from length and diameter change', () => {
-    const r = solveContour(prof([P(20, 0), P(null, null)], [T({ length: 25.4, dx: 5.08 })]));
-    expect(r.segments[0]!.taper!.angle).toBeCloseTo(deg(Math.atan(5.08 / (2 * 25.4))), 9); // 5.7106°
-    expect(r.segments[0]!.taper!.angleSource).toBe('solved');
-    expect(r.points[1]!.x).toBeCloseTo(25.08, 9);
-  });
-  it('length from diameter change and angle', () => {
-    const r = solveContour(prof([P(20, 0), P(null, null)], [T({ dx: 12.7, angle: 45 })]));
-    expect(r.segments[0]!.taper!.length).toBeCloseTo(6.35, 9);
-    expect(r.points[1]!.z).toBeCloseTo(-6.35, 9);
-  });
-  it('diameter change from end diameters, Z from baseline dims (print style)', () => {
-    const r = solveContour(prof([P(20, 0), P(30, -10)], [T({ angle: null })]));
-    expect(r.status).toBe('green');
-    expect(r.segments[0]!.taper!.dx).toBeCloseTo(10, 12);
-    expect(r.segments[0]!.taper!.angle).toBeCloseTo(deg(Math.atan(10 / 20)), 9);
-  });
-  it('solves backward from the far end', () => {
-    const r = solveContour(prof([P(null, null), P(30, -10)], [T({ length: 10, dx: 10 })]));
-    expect(r.points[0]).toMatchObject({ z: 0 });
-    expect(r.points[0]!.x).toBeCloseTo(20, 9);
-  });
-  it('mixed straight → taper → shoulder → straight, all from P0', () => {
-    const r = solveContour(prof([P(20, 0), P(null, -10), P(30, -20), P(null, null), P(null, -35)], [S('straight'), T({}), S('shoulder', -5), S('straight')]));
-    expect(r.status).toBe('green');
-    expect(r.points.map((p) => [p.x, p.z])).toEqual([[20, 0], [20, -10], [30, -20], [25, -20], [25, -35]]);
-  });
-  it('amber: angle and length but no direction or end diameter — asks for the direction', () => {
-    const r = solveContour(prof([P(20, 0), P(null, null)], [T({ length: 10, angle: 20 })]));
+  it('blank angle is allowed but asks for what is missing, never guesses', () => {
+    const r = solveStep(step(null, null));
     expect(r.status).toBe('amber');
-    expect(r.messages.some((m) => /BIGGER or SMALLER/.test(m.text))).toBe(true);
-    expect(r.points[1]!.z).toBe(-10);
-    expect(r.points[1]!.x).toBeNull();
+    expect(r.moves).toEqual([]);
+    expect(r.messages[0]!.text).toMatch(/where it ends, or enter the angle/);
   });
-  it('amber: only one of length / dx / angle is known', () => {
-    expect(solveContour(prof([P(20, 0), P(null, null)], [T({ angle: 20, dir: 1 })])).status).toBe('amber');
+  it('red when all three are given and disagree; rounded print angle is accepted', () => {
+    expect(solveStep(step(1.5, 40)).status).toBe('red');
+    expect(solveStep(step(1.8, 32.005)).status).toBe('green');
   });
-  it('red: direction contradicts the diameters', () => {
-    expect(solveContour(prof([P(20, 0), P(30, -10)], [T({ dir: -1 })])).status).toBe('red');
+  it('radius into the angle stays tangent (hand case Ø1→Ø2 at 45°, R.25)', () => {
+    const p = { ...step(1.5, null), end2: 3 * I, startRadius: 0.25 * I, endRadius: 0.1 * I };
+    const f = feature(p, 'radius');
+    at(f.start, 1, -0.896447);
+    at(f.end, 1.146447, -1.073223);
+    checkSmooth(p);
   });
-  it('red: length, dx and angle that do not agree', () => {
-    expect(solveContour(prof([P(20, 0), P(null, null)], [T({ length: 10, dx: 10, angle: 30 })])).status).toBe('red');
-  });
-  it('accepts rounded print values that agree within .0005"', () => {
-    // 15° over 1.000": exact dx = .53590; print says .536 (rounded)
-    const r = solveContour(prof([P(25.4, 0), P(null, null)], [T({ length: 25.4, dx: 0.536 * 25.4, angle: 15 })]));
-    expect(r.status).toBe('green');
-    expect(r.messages.some((m) => /print rounding/.test(m.text))).toBe(true);
-  });
-  it('red: 0° (that is a straight) and 90° (that is a shoulder)', () => {
-    expect(solveContour(prof([P(20, 0), P(null, -5)], [T({ angle: 0, dx: 1 })])).status).toBe('red');
-    expect(solveContour(prof([P(20, 0), P(null, null)], [T({ length: 5, angle: 90, dir: 1 })])).status).toBe('red');
-  });
-  it('red: zero length, no diameter change, negative length, negative diameter', () => {
-    expect(solveContour(prof([P(20, 0), P(25, 0)], [T({})])).status).toBe('red');
-    expect(solveContour(prof([P(20, 0), P(20, -5)], [T({})])).status).toBe('red');
-    expect(solveContour(prof([P(20, -5), P(25, 0)], [T({})])).status).toBe('red');
-    expect(solveContour(prof([P(10, 0), P(null, null)], [T({ length: 10, angle: 60, dir: -1 })])).status).toBe('red');
-  });
-  it('v1 (Test 1.5) saved profiles still solve', () => {
-    expect(solveContour({ ...prof([P(20, 0), P(null, -5)], [S('straight')]), schema: 1 as 3 }).status).toBe('green');
-  });
-  it('never NaN/Infinity from taper math', () => {
-    const r = solveContour(prof([P(20, 0), P(null, null)], [T({ length: 1e-3, angle: 89.999, dir: 1 })]));
-    for (const p of r.points) for (const v of [p.x, p.z]) expect(v === null || Number.isFinite(v)).toBe(true);
+  it('front chamfer from any two values, OD and ID', () => {
+    const front = (faceDia: number | null, end: number | null, angle: number | null) => ({ kind: 'angle' as const, faceDia: faceDia === null ? null : faceDia * I, end: end === null ? null : end * I, angle });
+    at(feature({ ...OD, front: front(null, 0.1, 45) }, 'angle').start, 0.8, 0);
+    at(feature({ ...OD, front: front(0.8, null, 45) }, 'angle').end, 1, -0.1);
+    expect(feature({ ...OD, front: front(0.8, 0.1, null) }, 'angle').angle).toBeCloseTo(45, 9);
+    at(feature({ ...ID, front: front(null, 0.1, 45) }, 'angle').start, 2.2, 0);
+    expect(solveStep({ ...OD, front: front(1.2, 0.1, null) }).status).toBe('red');
+    expect(solveStep({ ...OD, front: front(null, 0.1, null) }).status).toBe('amber');
   });
 });
 
-const IN = 25.4;
-const prof2 = (side: 'od' | 'id', points: ContourPoint[], segments: ContourSegment[]): ContourProfile => ({ schema: CONTOUR_SCHEMA, side, points, segments });
-const near = (a: number, b: number) => expect(a).toBeCloseTo(b, 9);
-
-describe('contour — corner radii (Gate C1)', () => {
-  it("shop case 1 (OD, rounded end corner, then toward the chuck): arc X1.5 Z0 → X2.0 Z−.25, center X1.5 Z−.25, CCW", () => {
-    const r = solveContour(prof2('od', [P(1 * IN, 0), P(2 * IN, 0, 0.25 * IN), P(null, -1.5 * IN)], [S('shoulder'), S('straight')]));
-    expect(r.status).toBe('green');
-    const a = r.points[1]!.arc!;
-    near(a.start.x, 1.5 * IN); near(a.start.z, 0);
-    near(a.end.x, 2 * IN); near(a.end.z, -0.25 * IN);
-    near(a.center.x, 1.5 * IN); near(a.center.z, -0.25 * IN);
-    expect(a.turn).toBe('ccw');
-    expect(a.convex).toBe(true);
-    near(a.sweepDeg, 90);
-    near(a.tangentLength, 0.25 * IN);
+describe('contour — double radius', () => {
+  const dbl = (r1: number | null, r2: number | null, end: number | null = null, length: number | null = 1): StepProfile => ({ ...OD, length: length === null ? null : length * I, end2: 4 * I, step: { kind: 'double', r1: r1 === null ? null : r1 * I, r2: r2 === null ? null : r2 * I, end: end === null ? null : end * I } });
+  it('R.5 + R.5 on a .5 rise: 60° each, tangent point halfway, run = .8660', () => {
+    const f = feature(dbl(0.5, 0.5), 'double');
+    at(f.start, 1, -1);
+    at(f.firstEnd, 1.5, -(1 + 0.5 * Math.sin(Math.PI / 3)));
+    at(f.end, 2, -(1 + Math.sin(Math.PI / 3)));
+    expect([f.first.code, f.second.code]).toEqual(['G2', 'G3']);
+    checkSmooth(dbl(0.5, 0.5));
   });
-  it("shop case 2 (ID, rounded bore-bottom corner): arc X1.0 Z−.75 → X.5 Z−1.0, center X.5 Z−.75, CCW, concave", () => {
-    const r = solveContour(prof2('id', [P(1 * IN, 0), P(1 * IN, -1 * IN, 0.25 * IN), P(0, null)], [S('straight'), S('shoulder')]));
-    expect(r.status).toBe('green');
-    const a = r.points[1]!.arc!;
-    near(a.start.x, 1 * IN); near(a.start.z, -0.75 * IN);
-    near(a.end.x, 0.5 * IN); near(a.end.z, -1 * IN);
-    near(a.center.x, 0.5 * IN); near(a.center.z, -0.75 * IN);
-    expect(a.turn).toBe('ccw');
-    expect(a.convex).toBe(false);
+  it('unequal radii stay tangent, OD and ID; ID is G3 then G2', () => {
+    checkSmooth(dbl(0.75, 0.2));
+    const id: StepProfile = { ...dbl(0.75, 0.2), side: 'id', d1: 2 * I, d2: 1 * I };
+    checkSmooth(id);
+    const f = feature(id, 'double');
+    expect([f.first.code, f.second.code]).toEqual(['G3', 'G2']);
   });
-  it('OD inside corner where a straight meets a step up: clockwise, concave', () => {
-    const r = solveContour(prof2('od', [P(1 * IN, 0), P(1 * IN, -1 * IN, 0.125 * IN), P(2 * IN, null)], [S('straight'), S('shoulder')]));
-    const a = r.points[1]!.arc!;
-    near(a.start.x, 1 * IN); near(a.start.z, -0.875 * IN);
-    near(a.end.x, 1.25 * IN); near(a.end.z, -1 * IN);
-    near(a.center.x, 1.25 * IN); near(a.center.z, -0.875 * IN);
-    expect(a.turn).toBe('cw');
-    expect(a.convex).toBe(false);
+  it('small radii: 90° each with a straight face, still smooth, and it says so', () => {
+    const p = dbl(0.1, 0.2);
+    const f = feature(p, 'double');
+    expect(f.tangent).toBe(false);
+    at(f.firstEnd, 1.2, -1.1);
+    at(f.secondStart, 1.6, -1.1);
+    at(f.end, 2, -1.3);
+    expect(ok(p).messages.some((m) => /straight face/.test(m.text))).toBe(true);
+    checkSmooth(p);
   });
-  it('X is a diameter: a radius R moves the tangent X by 2R, not R', () => {
-    const r = solveContour(prof2('od', [P(10, 0), P(20, 0, 3), P(null, -30)], [S('shoulder'), S('straight')]));
-    near(r.points[1]!.arc!.start.x, 20 - 2 * 3); // 14, not 17
+  it('solves a missing radius or a missing start from the other values', () => {
+    const end = 1 + Math.sin(Math.PI / 3);
+    expect(feature(dbl(0.5, null, end), 'double').second.radius / I).toBeCloseTo(0.5, 6);
+    expect(feature(dbl(null, 0.2, 1.3), 'double').first.radius / I).toBeCloseTo(0.1, 6);
+    expect(ok(dbl(0.5, 0.5, end, null)).length! / I).toBeCloseTo(1, 6);
   });
-  it('a radius uses part of each line: leftover straight is length − R', () => {
-    const r = solveContour(prof2('od', [P(10, 0), P(20, 0, 3), P(null, -30)], [S('shoulder'), S('straight')]));
-    near(r.points[1]!.arc!.end.z, -3);
-  });
-  it('two radii may share a line exactly (R + R = length)', () => {
-    const r = solveContour(prof2('od', [P(10, 0), P(20, 0, 5), P(null, -10, 5), P(10, null)], [S('shoulder'), S('straight'), S('shoulder')]));
-    expect(r.status).toBe('green');
-  });
-  it('red: radius too large for the line (or two radii too big together)', () => {
-    expect(solveContour(prof2('od', [P(10, 0), P(20, 0, 8), P(null, -5)], [S('shoulder'), S('straight')])).status).toBe('red');
-    expect(solveContour(prof2('od', [P(10, 0), P(20, 0, 6), P(null, -10, 6), P(10, null)], [S('shoulder'), S('straight'), S('shoulder')])).status).toBe('red');
-  });
-  it('red: radius on an end point, negative radius, or where there is no corner', () => {
-    expect(solveContour(prof2('od', [P(10, 0, 2), P(20, 0), P(null, -5)], [S('shoulder'), S('straight')])).status).toBe('red');
-    expect(solveContour(prof2('od', [P(10, 0), P(20, 0, -1), P(null, -5)], [S('shoulder'), S('straight')])).status).toBe('red');
-    expect(solveContour(prof2('od', [P(20, 0), P(20, -5, 1), P(null, -10)], [S('straight'), S('straight')])).status).toBe('red');
-  });
-  it('zero or blank radius = sharp corner, no arc', () => {
-    const r = solveContour(prof2('od', [P(10, 0), P(20, 0, 0), P(null, -5, null)], [S('shoulder'), S('straight')]));
-    expect(r.status).toBe('green');
-    expect(r.points.some((p) => p.arc)).toBe(false);
-  });
-  it('amber when the neighbouring positions are not known yet', () => {
-    const r = solveContour(prof2('od', [P(10, 0), P(20, 0, 2), P(null, null)], [S('shoulder'), S('straight')]));
-    expect(r.status).toBe('amber');
-    expect(r.messages.some((m) => /corner radius at P2/.test(m.text))).toBe(true);
-  });
-  it('radius into a taper corner also solves (general fillet)', () => {
-    // straight along the OD then a 45° taper growing toward the chuck: interior angle 135°, tangent length = R·tan(22.5°)
-    const r = solveContour(prof2('od', [P(20, 0), P(20, -10, 4), P(30, -15)], [S('straight'), T({})]));
-    expect(r.status).toBe('green');
-    near(r.points[1]!.arc!.tangentLength, 4 * Math.tan(Math.PI / 8));
-    near(r.points[1]!.arc!.sweepDeg, 45);
-  });
-  it('every arc point is exactly R from the center and the legs are tangent', () => {
-    const r = solveContour(prof2('od', [P(10, 0), P(40, 0, 7.5), P(null, -30)], [S('shoulder'), S('straight')]));
-    const a = r.points[1]!.arc!;
-    near(Math.hypot(a.start.z - a.center.z, (a.start.x - a.center.x) / 2), 7.5);
-    near(Math.hypot(a.end.z - a.center.z, (a.end.x - a.center.x) / 2), 7.5);
-  });
-  it('no NaN/Infinity', () => {
-    const r = solveContour(prof2('od', [P(10, 0), P(20, 0, 1e-4), P(null, -30)], [S('shoulder'), S('straight')]));
-    expect(Object.values(r.points[1]!.arc!).every((v) => typeof v !== 'number' || Number.isFinite(v))).toBe(true);
+  it('amber when more is needed, red on a conflict', () => {
+    expect(solveStep(dbl(null, null)).status).toBe('amber');
+    expect(solveStep(dbl(0.5, null)).status).toBe('amber');
+    expect(solveStep(dbl(0.5, 0.5, 1.5)).status).toBe('red');
+    expect(solveStep(dbl(3, null, 1.6)).status).toBe('red');
   });
 });
 
-describe('contour — radius into a taper (Gate C2)', () => {
-  // inch part in mm: straight Ø1.000 for 1.000, then 45° taper growing to Ø2.000 (length .500)
-  const I = 25.4;
-  const base = (R: number | null) => prof2('od', [P(1 * I, 0), P(1 * I, -1 * I, R), P(2 * I, -1.5 * I)], [S('straight'), T({})]);
-  it('hand-checked: R.25 at straight→45° taper (concave)', () => {
-    const r = solveContour(base(0.25 * I));
-    expect(r.status).toBe('green');
-    const a = r.points[1]!.arc!;
-    const t = 0.25 * Math.tan(Math.PI / 8); // .103553
-    near(a.tangentLength, t * I);
-    near(a.start.x, 1.0 * I);
-    near(a.start.z, -(1 - t) * I);
-    near(a.end.x, (1 + 2 * t * Math.sin(Math.PI / 4)) * I);
-    near(a.end.z, -(1 + t * Math.cos(Math.PI / 4)) * I);
-    near(a.center.x, 1.5 * I);
-    near(a.center.z, -(1 - t) * I);
-    expect(a.turn).toBe('cw');
-    expect(a.convex).toBe(false);
-    near(a.sweepDeg, 45);
+describe('contour — program', () => {
+  it('starts at the front face and ends every block with a semicolon', () => {
+    const p: StepProfile = { ...OD, end2: 2 * I, startRadius: 0.125 * I };
+    expect(gcodeText(ok(p).moves, 'in').split('\n')).toEqual(['(CONTOUR IQ PROFILE ONLY - INCH);', 'G1 X1.0000 Z0.0000;', 'G1 X1.0000 Z-0.8750;', 'G2 X1.2500 Z-1.0000 R0.1250;', 'G1 X2.0000 Z-1.0000;', 'G1 X2.0000 Z-2.0000;']);
+    expect(gcodeText(ok(p).moves, 'mm')).toContain('G2 X31.750 Z-25.400 R3.175;');
   });
-  it('arc end lies on the taper line and the radius is exact', () => {
-    const a = solveContour(base(0.25 * I)).points[1]!.arc!;
-    // taper line: from (z=-1I, r=.5I) direction (-cos45, +sin45); end point must satisfy r - .5I = -(z + 1I)
-    near(a.end.x / 2 - 0.5 * I, -(a.end.z + 1 * I));
-    near(Math.hypot(a.end.z - a.center.z, (a.end.x - a.center.x) / 2), 0.25 * I);
-    near(Math.hypot(a.start.z - a.center.z, (a.start.x - a.center.x) / 2), 0.25 * I);
+  it('no coordinates at all unless solved', () => {
+    for (const bad of [{ ...OD, d2: OD.d1 }, { ...OD, length: null }, { ...OD, end2: 0.5 * I }, { ...OD, d1: Number.NaN }]) {
+      const r = solveStep(bad);
+      expect(r.status).not.toBe('green');
+      expect(r.moves).toEqual([]);
+      expect(r.features).toEqual([]);
+    }
   });
-  it('radius leaving a taper into a straight (convex OD)', () => {
-    // 45° taper from Ø1 up to Ø2 then straight Ø2: corner at the top of the taper
-    const r = solveContour(prof2('od', [P(1 * I, 0), P(2 * I, -0.5 * I, 0.25 * I), P(2 * I, -2 * I)], [T({}), S('straight')]));
-    expect(r.status).toBe('green');
-    const a = r.points[1]!.arc!;
-    expect(a.convex).toBe(true);
-    expect(a.turn).toBe('ccw');
-    near(a.sweepDeg, 45);
-    near(a.end.x, 2 * I); // finishes tangent on the Ø2 straight
-  });
-  it('ID: radius into a taper flips convex/concave', () => {
-    const od = solveContour(base(0.25 * I)).points[1]!.arc!;
-    const id = solveContour({ ...base(0.25 * I), side: 'id' }).points[1]!.arc!;
-    expect(id.convex).toBe(!od.convex);
-    near(id.center.x, od.center.x);
-  });
-  it('taper solved from two values, then the radius is placed on it', () => {
-    // length and angle given; diameter change solved; radius still resolves
-    const r = solveContour(prof2('od', [P(20, 0), P(20, -10, 3), P(null, null)], [S('straight'), T({ length: 5, angle: 45, dir: 1 })]));
-    expect(r.status).toBe('green');
-    expect(r.points[2]!.x).toBeCloseTo(30, 6);
-    expect(r.points[1]!.arc).toBeDefined();
-  });
-  it('red when the radius is too big for a short taper', () => {
-    const r = solveContour(prof2('od', [P(20, 0), P(20, -10, 20), P(21, -10.5)], [S('straight'), T({})]));
-    expect(r.status).toBe('red');
-    expect(r.messages.some((m) => /too large/.test(m.text))).toBe(true);
-  });
-  it('taper direction unknown stays amber (never guessed)', () => {
-    const r = solveContour(prof2('od', [P(20, 0), P(20, -10, 3), P(null, null)], [S('straight'), T({ length: 5, angle: 45 })]));
-    expect(r.status).toBe('amber');
-  });
-  it('taper into taper (both angled) fillets with the turn angle only', () => {
-    // 45° out then 45° back in: 90° turn
-    const r = solveContour(prof2('od', [P(10, 0), P(20, -5, 2), P(10, -10)], [T({}), T({})]));
-    expect(r.status).toBe('green');
-    near(r.points[1]!.arc!.sweepDeg, 90);
-    near(r.points[1]!.arc!.tangentLength, 2);
-  });
-});
-
-describe('contour — guided missing-data solver (Gate D)', () => {
-  it('a missing Z lists the exact fields that would fix it', () => {
-    const r = solveContour(prof([P(25.4, 0), P(25.4, null)], [S('straight')]));
-    expect(r.status).toBe('amber');
-    const z = r.missing!.find((m) => m.target.startsWith('P2 position'))!;
-    expect(z.options.map((o) => o.field)).toEqual(['z1', 'v0']);
-  });
-  it('a shoulder with an unknown diameter offers its diameter change only when the other end is known', () => {
-    const r = solveContour(prof([P(25.4, 0), P(null, 0)], [S('shoulder')]));
-    const x = r.missing!.find((m) => m.target.startsWith('P2 diameter'))!;
-    expect(x.options.map((o) => o.field)).toEqual(['x1', 'v0']);
-  });
-  it('an unknown straight neighbour is offered by its diameter, not its length', () => {
-    const r = solveContour(prof([P(null, 0), P(null, -10)], [S('straight')]));
-    const x = r.missing!.find((m) => m.target.startsWith('P1 diameter'))!;
-    expect(x.options.map((o) => o.field)).toEqual(['x0', 'x1']);
-  });
-  it('an under-specified taper asks for any two values', () => {
-    const r = solveContour(prof([P(20, 0), P(null, null)], [T({ length: 5 })]));
-    expect(r.missing!.some((m) => m.target === 'taper P1→P2')).toBe(true);
-  });
-  it('a taper whose direction is ambiguous asks for the direction, never guesses', () => {
-    const r = solveContour(prof([P(20, 0), P(null, null)], [T({ length: 5, angle: 45 })]));
-    expect(r.missing!.some((m) => m.target === 'taper P1→P2 direction')).toBe(true);
-  });
-  it('green and red results carry no missing list', () => {
-    expect(solveContour(prof([P(25.4, 0), P(25.4, -10)], [S('straight')])).missing).toBeUndefined();
-    expect(solveContour(prof([P(25.4, 0), P(30, -10)], [S('straight')])).missing).toBeUndefined();
-  });
-  it('every suggested field exists on the form (x/z per point, v/len/dx per segment)', () => {
-    const r = solveContour(prof([P(null, null), P(null, null), P(null, null)], [S('shoulder'), T({})]));
-    for (const m of r.missing ?? []) for (const o of m.options) if (o.field) expect(o.field).toMatch(/^(x|z)[0-2]$|^(v|len|dx)[0-1]$/);
+  it('an undercut step is flagged but solved with the arcs reversed', () => {
+    const p = { ...OD, d1: 2 * I, d2: 1 * I, end2: 2 * I, startRadius: 0.1 * I, endRadius: 0.1 * I };
+    expect(ok(p).messages[0]!.text).toMatch(/undercut/);
+    checkSmooth(p);
   });
 });
