@@ -2028,18 +2028,6 @@ input[type='search'].text-input {
   color: #fff;
   letter-spacing: 0.08em;
 }
-.contour-card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.contour-seg {
-  border-left: 4px solid var(--border-strong);
-  padding-left: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
 .contour-row {
   display: grid;
   grid-template-columns: 1fr;
@@ -2274,4 +2262,181 @@ input[type='search'].text-input {
   .js-table td {
     border-bottom: 1px solid #999;
   }
+}
+
+/* ---------- Contour IQ picture ---------- */
+.hud-host {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.hud-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+}
+.hud-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  touch-action: manipulation;
+}
+.hud-part {
+  fill: var(--surface-3);
+}
+.hud-line {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 3;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.hud-center {
+  stroke: var(--border-strong);
+  stroke-width: 1.5;
+  stroke-dasharray: 14 4 3 4;
+}
+.hud-zero,
+.hud-dim {
+  fill: none;
+  stroke: var(--text-dim);
+  stroke-width: 1.2;
+}
+.hud-zero {
+  stroke-dasharray: 3 4;
+}
+.hud-svg text {
+  font-weight: 800;
+  fill: var(--text-dim);
+}
+.hud-small {
+  font-size: 11px;
+}
+.hud-z0 {
+  font-size: 14px;
+}
+.hud-name {
+  font-size: 12.5px;
+  text-anchor: middle;
+}
+.hud-val {
+  font-size: 14.5px;
+  text-anchor: middle;
+}
+.hud-note {
+  font-size: 12.5px;
+}
+.hud-svg .hud-in {
+  fill: var(--blue);
+}
+.hud-svg .hud-mm {
+  fill: var(--red);
+}
+.hud-svg .hud-ang {
+  fill: var(--text);
+}
+.hud-svg .hud-ask {
+  fill: var(--orange);
+}
+.hud-tap {
+  cursor: pointer;
+  outline: none;
+}
+.hud-hit {
+  fill: transparent;
+}
+.hud-hitline {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 26;
+}
+.hud-dot {
+  fill: var(--surface);
+  stroke: var(--green);
+  stroke-width: 2.5;
+}
+.hud-dot.on {
+  fill: var(--green);
+}
+.hud-tap:focus-visible .hud-hit,
+.hud-tap:focus-visible .hud-hitline {
+  stroke: var(--blue);
+  stroke-width: 2;
+}
+.hud-hint {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-dim);
+  text-align: center;
+}
+.treat-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.35fr;
+  gap: 8px;
+}
+.treat-btn {
+  padding: 0 6px;
+  font-size: 16px;
+  white-space: nowrap;
+  background: var(--surface-2);
+  border: 2px solid var(--border-strong);
+  color: var(--text);
+}
+.treat-btn.ready {
+  border-color: var(--green);
+}
+.pair {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pair-label {
+  font-size: 17px;
+  font-weight: 900;
+}
+.pair-cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+.pair-cols .label-row,
+.pair-cols .field-label {
+  min-height: 32px;
+}
+.pair-cols .clear-x {
+  display: none;
+}
+.pair-cols .num-input {
+  font-size: 20px;
+  padding: 0 0 0 10px;
+}
+.gcode-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+  font-family: var(--mono);
+  font-size: 15px;
+  font-weight: 700;
+}
+.gcode-row span {
+  white-space: nowrap;
+}
+.gcode-cols {
+  border-top: 0;
+  font-family: var(--font);
+  font-size: 13px;
+  font-weight: 900;
+}
+.g-in {
+  color: var(--blue);
+}
+.g-mm {
+  color: var(--red);
+}
+.gcode-copy {
+  margin-top: 10px;
 }

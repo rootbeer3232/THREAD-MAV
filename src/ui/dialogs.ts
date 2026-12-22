@@ -96,6 +96,29 @@ export function noteDialog(initial: string, title = 'Job note'): Promise<string 
   });
 }
 
+/** Edit popup: `onSave` returns false to keep it open (it shows its own field errors). */
+export function formDialog(opts: { title: string; sub?: string; body: HTMLElement[]; onSave(): boolean; onRemove?: () => void }): void {
+  // eslint-disable-next-line prefer-const
+  let ctl: { close(): void };
+  const save = () => {
+    if (opts.onSave()) ctl.close();
+  };
+  const remove = () => {
+    opts.onRemove!();
+    ctl.close();
+  };
+  const card = h(
+    'div',
+    { class: 'dialog form-dialog' },
+    h('h2', null, opts.title),
+    opts.sub ? h('p', null, opts.sub) : null,
+    ...opts.body,
+    h('div', { class: 'dialog-actions' }, h('button', { class: 'btn btn-secondary', type: 'button', on: { click: () => ctl.close() } }, 'CANCEL'), h('button', { class: 'btn btn-primary', type: 'button', on: { click: save } }, 'SET')),
+    opts.onRemove ? h('button', { class: 'btn btn-secondary btn-wide', type: 'button', on: { click: remove } }, 'BACK TO SQUARE CORNER') : null,
+  );
+  ctl = overlay(card, () => {});
+}
+
 /** Read-only selectable text (last-resort share/copy fallback). */
 export function openTextDialog(title: string, text: string): Promise<void> {
   return new Promise((resolve) => {
